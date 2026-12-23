@@ -1,0 +1,177 @@
+name: App-only boot test
+
+on:
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: "URL publik IPA resmi tidak terenkripsi"
+        required: true
+        type: string
+        default: "https://github.com/claration/feather/releases/download/v2.10.1/Feather.ipa"
+      ipa_name:
+        description: "Nama aplikasi untuk laporan"
+        required: true
+        type: string
+        default: "Feather"
+      range_download:
+        description: "Download selektif HTTP Range dari CDN Apple (ukur fetched bytes)"
+        required: false
+        type: boolean
+        default: true
+      prune:
+        description: "Prune rootfs per file sesudah fwprep"
+        required: false
+        type: boolean
+        default: true
+      prune_mode:
+        description: "Mode prune: all|libexec|fonts|lproj|caches"
+        required: false
+        type: string
+        default: "all"
+      wait_minutes:
+        description: "Menit menunggu panel + install"
+        required: false
+        type: string
+        default: "25"
+
+permissions:
+  contents: read
+
+jobs:
+  apponly:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bebaskan disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY/CodeQL" || true
+          df -h /
+
+      - name: Clone upstream + idroid-app app-only, build fwprep
+        run: |
+          mkdir -p artifacts
+          git clone --depth 1 https://github.com/tiann/iDroid idroid-src
+          git clone --depth 1 -b app-only https://github.com/Randaljz/idroid-app idroid-app-src
+          cd idroid-app-src/tools/fwprep && CGO_ENABLED=1 ./with-apfs.sh build -trimpath -o /tmp/fwprep-apponly . && /tmp/fwprep-apponly 2>&1 | head -5 || true
+          docker pull --platform linux/arm64 ghcr.io/tiann/idroid:latest
+          cid=$(docker create ghcr.io/tiann/idroid:latest)
+          docker cp $cid:/usr/local/bin/ikernel /tmp/ikernel
+          docker rm $cid
+          ls -lh /tmp/fwprep-apponly /tmp/ikernel
+
+
+      - name: Fetch firmware members (ukur download)
+        if: ${{ !inputs.range_download }}
+        run: |
+          mkdir -p /tmp/fw
+          start=$(date +%s)
+          python3 idroid-src/docker/fetch-firmware.py --device iPhone14,7 --out /tmp/fw
+          echo "fetch_seconds=$(( $(date +%s) - start ))" | tee $GITHUB_WORKSPACE/artifacts/measure.txt
+          du -sb /tmp/fw | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
+          ls -lh /tmp/fw
+
+      - name: Build rootfs app-only (ukur)
+        
+        run: |
+          mkdir -p /tmp/data
+          printf '%s\n' sbin usr/lib usr/libexec usr/share System/Library/xpc System/Library/LaunchDaemons System/Library/LaunchAgents System/Library/Frameworks System/Library/PrivateFrameworks System/Library/CoreServices System/Library/Fonts System/Library/Caches System/Library/Filesystems System/Cryptexes etc private/etc private/var var tmp > /tmp/allowlist.txt
+          start=$(date +%s)
+          mkdir -p /tmp/fw
+          RANGE=""
+          if [ "${{ inputs.range_download }}" = "true" ]; then
+            RANGE="-range-url https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw"
+          fi
+          IDROID_RANGE_CACHE_BLOCKS=2048 /tmp/fwprep-apponly install -app-only -allowlist /tmp/allowlist.txt $RANGE -trace-report $GITHUB_WORKSPACE/artifacts/trace.json -firmware /tmp/fw -root /tmp/data/root -ikernel /tmp/ikernel -device iPhone14,7 2>&1 | tee $GITHUB_WORKSPACE/artifacts/fwprep.log
+          grep -E '^fetched' $GITHUB_WORKSPACE/artifacts/fwprep.log | tail -1 | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt || true
+          ls -la /tmp/data/root/.system-volume /tmp/data/root/private/var/.data-volume
+          rm -rf /tmp/fw idroid-src idroid-app-src
+          df -h /
+          echo "fwprep_seconds=$(( $(date +%s) - start ))" | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
+          du -sb /tmp/data/root | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
+          du -sh /tmp/data/root/* 2>/dev/null | sort -rh | head -20 | tee $GITHUB_WORKSPACE/artifacts/rootfs-top.txt
+          du -sb /tmp/data/root/System/Library/* /tmp/data/root/usr/* /tmp/data/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld 2>/dev/null | sort -rn | head -30 | tee $GITHUB_WORKSPACE/artifacts/rootfs-breakdown.txt
+          ls -lh /tmp/data/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/ 2>/dev/null | head -30 | tee $GITHUB_WORKSPACE/artifacts/cache-files.txt
+          ls /tmp/data/root/System/Library/Filesystems/apfs.fs/ 2>&1 | tee $GITHUB_WORKSPACE/artifacts/newfs-check.txt
+          df -h /
+
+      - name: Prune rootfs per file (ukur)
+        if: ${{ inputs.prune }}
+        run: |
+          sudo python3 scripts/apponly-prune.py /tmp/data/root "${{ inputs.prune_mode }}" | tee $GITHUB_WORKSPACE/artifacts/prune.txt
+          du -sb /tmp/data/root | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
+          du -sh /tmp/data/root/* 2>/dev/null | sort -rh | head | tee $GITHUB_WORKSPACE/artifacts/rootfs-top-after.txt
+
+
+
+      - name: Boot app-only + pasang IPA + tangkap frame
+        env:
+          IPA_URL: ${{ inputs.ipa_url }}
+          IPA_NAME: ${{ inputs.ipa_name }}
+          WAIT_MINUTES: ${{ inputs.wait_minutes }}
+        run: |
+          set +e
+          mounts="-v /tmp/data:/data -v $PWD/viewer/web-panel.py:/opt/idroid/docker/web-panel.py:ro"
+          docker run -d --name idroid-apponly --platform linux/arm64 --security-opt seccomp=unconfined \
+            -p 127.0.0.1:8080:8080 $mounts ghcr.io/tiann/idroid:latest
+          panel_up=0
+          deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
+          i=0
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            i=$((i+1))
+            if curl -sf -m 5 http://127.0.0.1:8080/api/status -o $GITHUB_WORKSPACE/artifacts/status-boot.json; then panel_up=1; echo "panel up iter $i"; break; fi
+            docker ps --format '{{.Names}} {{.Status}}'
+            if ! docker ps --format '{{.Names}}' | grep -qx idroid-apponly; then echo "container mati"; break; fi
+            sleep 20
+          done
+          echo "panel_up=$panel_up" | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
+          frame_ok=0
+          if [ "$panel_up" = 1 ]; then
+            for n in $(seq 1 40); do
+              curl -s -m 5 http://127.0.0.1:8080/api/status -o $GITHUB_WORKSPACE/artifacts/status-boot.json
+              cat $GITHUB_WORKSPACE/artifacts/status-boot.json; echo
+              if grep -q '"frames": [1-9]' $GITHUB_WORKSPACE/artifacts/status-boot.json; then frame_ok=1; break; fi
+              docker ps --format '{{.Names}} {{.Status}}'
+              if ! docker ps --format '{{.Names}}' | grep -qx idroid-apponly; then echo "container mati saat tunggu frame"; break; fi
+              sleep 30
+            done
+          fi
+          echo "frame_ok=$frame_ok" | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
+          curl -s -m 10 http://127.0.0.1:8080/frame.jpg -o $GITHUB_WORKSPACE/artifacts/frame-boot.jpg; ls -lh $GITHUB_WORKSPACE/artifacts/frame-boot.jpg
+          if [ "$panel_up" = 1 ]; then
+            curl -L -o /tmp/test.ipa "$IPA_URL"
+            ls -lh /tmp/test.ipa; sha256sum /tmp/test.ipa | tee $GITHUB_WORKSPACE/artifacts/ipa.sha256
+            inbox=/tmp/data/root/private/var/mobile/Media/iDroidInbox
+            mkdir -p "$inbox/test-ipa" /tmp/data/root/private/var/mobile/Media/iDroidInbox/.results 2>/dev/null
+            cd /tmp && rm -rf ipa-x && mkdir ipa-x && cd ipa-x && unzip -q /tmp/test.ipa && ls Payload
+            cp -r Payload "$inbox/test-ipa/" 2>/dev/null || sudo cp -r Payload "$inbox/test-ipa/"
+            mkdir -p "$inbox/.results" 2>/dev/null; touch "$inbox/.wake" 2>/dev/null || true
+            for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              sleep 30
+              curl -s -m 10 http://127.0.0.1:8080/frame.jpg -o $GITHUB_WORKSPACE/artifacts/frame-ipa-$n.jpg
+              curl -s -m 5 http://127.0.0.1:8080/api/status -o $GITHUB_WORKSPACE/artifacts/status-ipa-$n.json
+              ls -lh $GITHUB_WORKSPACE/artifacts/frame-ipa-$n.jpg
+              find "$inbox/.results" -type f 2>/dev/null | head
+              [ -f "$inbox/.results/test-ipa" ] && break
+            done
+            cat "$inbox/.results/test-ipa" 2>/dev/null | tee $GITHUB_WORKSPACE/artifacts/ipa-result.txt
+          fi
+          docker logs idroid-apponly > $GITHUB_WORKSPACE/artifacts/container.log 2>&1
+          tail -300 $GITHUB_WORKSPACE/artifacts/container.log
+          docker stats --no-stream idroid-apponly | tee $GITHUB_WORKSPACE/artifacts/stats.txt
+          du -sb /tmp/data/root | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
+          cat $GITHUB_WORKSPACE/artifacts/measure.txt
+
+      - name: Upload bukti
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-only-${{ inputs.ipa_name }}
+          path: |
+            artifacts/*.txt
+            artifacts/*.log
+            artifacts/*.json
+            artifacts/*.sha256
+            !artifacts/trace.json
+          retention-days: 7
