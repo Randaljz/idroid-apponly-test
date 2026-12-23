@@ -48,6 +48,11 @@ on:
         required: false
         type: string
         default: "20"
+      launchd_mode:
+        description: "apponly|normal|orig (bisect prune launchd)"
+        required: false
+        type: string
+        default: "apponly"
       skip_ipa:
         description: "Lewati instal IPA (bisect boot saja)"
         required: false
@@ -128,6 +133,21 @@ jobs:
           du -sh /tmp/data/root/* 2>/dev/null | sort -rh | head | tee $GITHUB_WORKSPACE/artifacts/rootfs-top-after.txt
 
 
+
+      - name: Launchd mode bisect
+        if: ${{ inputs.launchd_mode != 'apponly' }}
+        run: |
+          xpc=/tmp/data/root/System/Library/xpc
+          ls -la $xpc | head -20
+          sudo rm -f $xpc/.launchd.apponly
+          if [ "${{ inputs.launchd_mode }}" = "orig" ]; then
+            sudo cp $xpc/launchd.plist.orig $xpc/launchd.plist
+            sudo sh -c "sha256sum $xpc/launchd.plist | cut -d' ' -f1 > $xpc/.launchd.sha256"
+          else
+            sudo /tmp/fwprep-apponly data -root /tmp/data/root -ikernel /tmp/ikernel 2>&1 | tail -20
+          fi
+          echo "launchd_mode=${{ inputs.launchd_mode }}" | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
+          ls -la $xpc | head -20
 
       - name: Boot app-only + pasang IPA + tangkap frame
         env:
