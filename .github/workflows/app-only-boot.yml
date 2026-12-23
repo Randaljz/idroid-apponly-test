@@ -33,6 +33,26 @@ on:
         required: false
         type: string
         default: "25"
+      allowlist_extra:
+        description: "Prefix allowlist tambahan, pisah koma (bisect)"
+        required: false
+        type: string
+        default: ""
+      keep_daemons:
+        description: "Label launchd tambahan dipertahankan, pisah koma (bisect)"
+        required: false
+        type: string
+        default: ""
+      frame_wait_minutes:
+        description: "Menit menunggu frame/connect"
+        required: false
+        type: string
+        default: "20"
+      skip_ipa:
+        description: "Lewati instal IPA (bisect boot saja)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -77,13 +97,17 @@ jobs:
         run: |
           mkdir -p /tmp/data
           printf '%s\n' sbin usr/lib usr/libexec usr/share System/Library/xpc System/Library/LaunchDaemons System/Library/LaunchAgents System/Library/Frameworks System/Library/PrivateFrameworks System/Library/CoreServices System/Library/Fonts System/Library/Caches System/Library/Filesystems System/Cryptexes etc private/etc private/var var tmp > /tmp/allowlist.txt
+          if [ -n "${{ inputs.allowlist_extra }}" ]; then echo "${{ inputs.allowlist_extra }}" | tr ',' '\n' >> /tmp/allowlist.txt; fi
+          cat /tmp/allowlist.txt | tee $GITHUB_WORKSPACE/artifacts/allowlist.txt
+          echo "keep_daemons=${{ inputs.keep_daemons }}" | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
           start=$(date +%s)
           mkdir -p /tmp/fw
           RANGE=""
           if [ "${{ inputs.range_download }}" = "true" ]; then
             RANGE="-range-url https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw"
           fi
-          IDROID_RANGE_CACHE_BLOCKS=2048 /tmp/fwprep-apponly install -app-only -allowlist /tmp/allowlist.txt $RANGE -trace-report $GITHUB_WORKSPACE/artifacts/trace.json -firmware /tmp/fw -root /tmp/data/root -ikernel /tmp/ikernel -device iPhone14,7 2>&1 | tee $GITHUB_WORKSPACE/artifacts/fwprep.log
+          KEEP=""; if [ -n "${{ inputs.keep_daemons }}" ]; then KEEP="-keep-daemons ${{ inputs.keep_daemons }}"; fi
+          IDROID_RANGE_CACHE_BLOCKS=2048 /tmp/fwprep-apponly install -app-only -allowlist /tmp/allowlist.txt $KEEP $RANGE -trace-report $GITHUB_WORKSPACE/artifacts/trace.json -firmware /tmp/fw -root /tmp/data/root -ikernel /tmp/ikernel -device iPhone14,7 2>&1 | tee $GITHUB_WORKSPACE/artifacts/fwprep.log
           grep -E '^fetched' $GITHUB_WORKSPACE/artifacts/fwprep.log | tail -1 | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt || true
           ls -la /tmp/data/root/.system-volume /tmp/data/root/private/var/.data-volume
           rm -rf /tmp/fw idroid-src idroid-app-src
@@ -128,7 +152,7 @@ jobs:
           echo "panel_up=$panel_up" | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
           frame_ok=0
           if [ "$panel_up" = 1 ]; then
-            for n in $(seq 1 40); do
+            for n in $(seq 1 $(( ${{ inputs.frame_wait_minutes }} * 2 ))); do
               curl -s -m 5 http://127.0.0.1:8080/api/status -o $GITHUB_WORKSPACE/artifacts/status-boot.json
               cat $GITHUB_WORKSPACE/artifacts/status-boot.json; echo
               if grep -q '"frames": [1-9]' $GITHUB_WORKSPACE/artifacts/status-boot.json; then frame_ok=1; break; fi
@@ -139,7 +163,7 @@ jobs:
           fi
           echo "frame_ok=$frame_ok" | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
           curl -s -m 10 http://127.0.0.1:8080/frame.jpg -o $GITHUB_WORKSPACE/artifacts/frame-boot.jpg; ls -lh $GITHUB_WORKSPACE/artifacts/frame-boot.jpg
-          if [ "$panel_up" = 1 ]; then
+          if [ "$panel_up" = 1 ] && [ "$frame_ok" = 1 ] && [ "${{ inputs.skip_ipa }}" != "true" ]; then
             curl -L -o /tmp/test.ipa "$IPA_URL"
             ls -lh /tmp/test.ipa; sha256sum /tmp/test.ipa | tee $GITHUB_WORKSPACE/artifacts/ipa.sha256
             inbox=/tmp/data/root/private/var/mobile/Media/iDroidInbox
@@ -157,6 +181,7 @@ jobs:
             done
             cat "$inbox/.results/test-ipa" 2>/dev/null | tee $GITHUB_WORKSPACE/artifacts/ipa-result.txt
           fi
+          docker exec idroid-apponly sh -c 'ps -ef 2>/dev/null || ps aux; echo ---WCHAN; for d in /proc/[0-9]*; do echo "$d $(cat $d/comm 2>/dev/null) $(cat $d/wchan 2>/dev/null) $(cat $d/status 2>/dev/null | head -3 | tr "\n" " ")"; done' > $GITHUB_WORKSPACE/artifacts/diag-ps.txt 2>&1; head -120 $GITHUB_WORKSPACE/artifacts/diag-ps.txt
           docker logs idroid-apponly > $GITHUB_WORKSPACE/artifacts/container.log 2>&1
           tail -300 $GITHUB_WORKSPACE/artifacts/container.log
           docker stats --no-stream idroid-apponly | tee $GITHUB_WORKSPACE/artifacts/stats.txt
