@@ -58,6 +58,16 @@ on:
         required: false
         type: string
         default: "apponly"
+      keep_app_cryptex:
+        description: "fwprep -keep-app-cryptex (culprit bisect)"
+        required: false
+        type: boolean
+        default: false
+      keep_appextensions:
+        description: "fwprep -keep-appextensions (culprit bisect)"
+        required: false
+        type: boolean
+        default: false
       skip_ipa:
         description: "Lewati instal IPA (bisect boot saja)"
         required: false
@@ -118,6 +128,9 @@ jobs:
           fi
           KEEP=""; if [ -n "${{ inputs.keep_daemons }}" ]; then KEEP="-keep-daemons ${{ inputs.keep_daemons }}"; fi
           APPONLY="-app-only -allowlist /tmp/allowlist.txt $KEEP"
+          if [ "${{ inputs.keep_app_cryptex }}" = "true" ]; then APPONLY="$APPONLY -keep-app-cryptex"; fi
+          if [ "${{ inputs.keep_appextensions }}" = "true" ]; then APPONLY="$APPONLY -keep-appextensions"; fi
+          echo "keep_app_cryptex=${{ inputs.keep_app_cryptex }} keep_appextensions=${{ inputs.keep_appextensions }}" | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
           if [ "${{ inputs.full_install }}" = "true" ]; then APPONLY=""; fi
           IDROID_RANGE_CACHE_BLOCKS=2048 /tmp/fwprep-apponly install $APPONLY $RANGE -trace-report $GITHUB_WORKSPACE/artifacts/trace.json -firmware /tmp/fw -root /tmp/data/root -ikernel /tmp/ikernel -device iPhone14,7 2>&1 | tee $GITHUB_WORKSPACE/artifacts/fwprep.log
           grep -E '^fetched' $GITHUB_WORKSPACE/artifacts/fwprep.log | tail -1 | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt || true
@@ -189,6 +202,9 @@ jobs:
             done
           fi
           echo "frame_ok=$frame_ok" | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
+          connected=$(python3 -c "import json;print(str(json.load(open('$GITHUB_WORKSPACE/artifacts/status-boot.json')).get('connected')).lower())" 2>/dev/null || echo unknown)
+          echo "connected=$connected" | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
+          cat $GITHUB_WORKSPACE/artifacts/status-boot.json 2>/dev/null | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt; echo
           curl -s -m 10 http://127.0.0.1:8080/frame.jpg -o $GITHUB_WORKSPACE/artifacts/frame-boot.jpg; ls -lh $GITHUB_WORKSPACE/artifacts/frame-boot.jpg
           if [ "$panel_up" = 1 ] && [ "$frame_ok" = 1 ] && [ "${{ inputs.skip_ipa }}" != "true" ]; then
             curl -L -o /tmp/test.ipa "$IPA_URL"
