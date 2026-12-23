@@ -68,6 +68,11 @@ on:
         required: false
         type: boolean
         default: false
+      keep_slice:
+        description: "Bisect launchd: all atau i/n dari label orig terurut (kosong=mati)"
+        required: false
+        type: string
+        default: ""
       skip_ipa:
         description: "Lewati instal IPA (bisect boot saja)"
         required: false
@@ -168,6 +173,25 @@ jobs:
           fi
           echo "launchd_mode=${{ inputs.launchd_mode }}" | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
           ls -la $xpc | head -20
+
+      - name: Launchd keep_slice bisect
+        if: ${{ inputs.keep_slice != '' }}
+        run: |
+          sudo python3 - "${{ inputs.keep_slice }}" <<'PYEOF'
+          import plistlib,sys
+          root="/tmp/data/root"; xpc=root+"/System/Library/xpc"
+          doc=plistlib.load(open(xpc+"/launchd.plist.orig","rb"))
+          labels=sorted({j.get("Label") for j in doc["LaunchDaemons"].values() if isinstance(j,dict) and j.get("Label")})
+          spec=sys.argv[1]
+          if spec=="all": sel=labels
+          else:
+              i,n=map(int,spec.split("/")); sel=labels[len(labels)*i//n:len(labels)*(i+1)//n]
+          open(xpc+"/.launchd.apponly","w").write(",".join(sel))
+          print(f"keep_slice={spec} labels_total={len(labels)} labels_kept_extra={len(sel)} first={sel[:3]} last={sel[-3:]}")
+          open("/tmp/keep_slice.txt","w").write(f"keep_slice={spec} labels_total={len(labels)} labels_kept_extra={len(sel)}\n")
+          PYEOF
+          cat /tmp/keep_slice.txt | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
+          sudo /tmp/fwprep-apponly data -root /tmp/data/root -ikernel /tmp/ikernel 2>&1 | tail -20
 
       - name: Boot app-only + pasang IPA + tangkap frame
         env:
