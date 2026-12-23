@@ -78,6 +78,11 @@ on:
         required: false
         type: boolean
         default: false
+      syslib_keep_slice:
+        description: "Bisect System/Library asli: all|none|i/n subdir non-baseline terurut yang DIPERTAHANKAN (kosong=mati, perlu allowlist_extra System/Library,usr/sbin)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -157,6 +162,31 @@ jobs:
           du -sb /tmp/data/root | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
           du -sh /tmp/data/root/* 2>/dev/null | sort -rh | head | tee $GITHUB_WORKSPACE/artifacts/rootfs-top-after.txt
 
+
+
+      - name: Syslib keep_slice bisect
+        if: ${{ inputs.syslib_keep_slice != '' }}
+        run: |
+          sudo python3 - "${{ inputs.syslib_keep_slice }}" <<'PYEOF'
+          import os,shutil,sys
+          base="/tmp/data/root/System/Library"
+          keep_always={"xpc","LaunchDaemons","LaunchAgents","Frameworks","PrivateFrameworks","CoreServices","Fonts","Caches","Filesystems"}
+          subs=sorted(d for d in os.listdir(base) if os.path.isdir(os.path.join(base,d)) and d not in keep_always)
+          spec=sys.argv[1]
+          if spec=="all": keep=set(subs)
+          elif spec=="none": keep=set()
+          else:
+              i,n=map(int,spec.split("/")); keep=set(subs[len(subs)*i//n:len(subs)*(i+1)//n])
+          with open(os.environ["GITHUB_WORKSPACE"]+"/artifacts/syslib-list.txt","w") as f:
+              f.write(f"syslib_keep_slice={spec} subdirs_nonbaseline={len(subs)} kept={len(keep)} deleted={len(subs)-len(keep)}\n")
+              for d in subs: f.write(("KEEP " if d in keep else "DEL  ")+d+"\n")
+          for d in subs:
+              if d not in keep: shutil.rmtree(os.path.join(base,d),ignore_errors=True)
+          print(f"syslib_keep_slice={spec} subdirs_nonbaseline={len(subs)} kept={len(keep)} deleted={len(subs)-len(keep)}")
+          PYEOF
+          cat $GITHUB_WORKSPACE/artifacts/syslib-list.txt | head -5
+          grep -E '^syslib' $GITHUB_WORKSPACE/artifacts/syslib-list.txt | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
+          du -sb /tmp/data/root | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt
 
 
       - name: Launchd mode bisect
@@ -267,3 +297,4 @@ jobs:
             artifacts/*.sha256
             !artifacts/trace.json
           retention-days: 7
+
