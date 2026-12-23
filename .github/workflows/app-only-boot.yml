@@ -167,7 +167,7 @@ jobs:
       - name: Syslib keep_slice bisect
         if: ${{ inputs.syslib_keep_slice != '' }}
         run: |
-          sudo python3 - "${{ inputs.syslib_keep_slice }}" <<'PYEOF'
+          sudo python3 - "${{ inputs.syslib_keep_slice }}" "$GITHUB_WORKSPACE/artifacts/syslib-list.txt" <<'PYEOF'
           import os,shutil,sys
           base="/tmp/data/root/System/Library"
           keep_always={"xpc","LaunchDaemons","LaunchAgents","Frameworks","PrivateFrameworks","CoreServices","Fonts","Caches","Filesystems"}
@@ -177,7 +177,7 @@ jobs:
           elif spec=="none": keep=set()
           else:
               i,n=map(int,spec.split("/")); keep=set(subs[len(subs)*i//n:len(subs)*(i+1)//n])
-          with open(os.environ["GITHUB_WORKSPACE"]+"/artifacts/syslib-list.txt","w") as f:
+          with open(sys.argv[2],"w") as f:
               f.write(f"syslib_keep_slice={spec} subdirs_nonbaseline={len(subs)} kept={len(keep)} deleted={len(subs)-len(keep)}\n")
               for d in subs: f.write(("KEEP " if d in keep else "DEL  ")+d+"\n")
           for d in subs:
