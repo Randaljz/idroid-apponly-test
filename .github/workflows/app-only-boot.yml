@@ -48,6 +48,11 @@ on:
         required: false
         type: string
         default: "20"
+      full_install:
+        description: "fwprep install tanpa -app-only (kontrol penuh)"
+        required: false
+        type: boolean
+        default: false
       launchd_mode:
         description: "apponly|normal|orig (bisect prune launchd)"
         required: false
@@ -112,7 +117,9 @@ jobs:
             RANGE="-range-url https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw"
           fi
           KEEP=""; if [ -n "${{ inputs.keep_daemons }}" ]; then KEEP="-keep-daemons ${{ inputs.keep_daemons }}"; fi
-          IDROID_RANGE_CACHE_BLOCKS=2048 /tmp/fwprep-apponly install -app-only -allowlist /tmp/allowlist.txt $KEEP $RANGE -trace-report $GITHUB_WORKSPACE/artifacts/trace.json -firmware /tmp/fw -root /tmp/data/root -ikernel /tmp/ikernel -device iPhone14,7 2>&1 | tee $GITHUB_WORKSPACE/artifacts/fwprep.log
+          APPONLY="-app-only -allowlist /tmp/allowlist.txt $KEEP"
+          if [ "${{ inputs.full_install }}" = "true" ]; then APPONLY=""; fi
+          IDROID_RANGE_CACHE_BLOCKS=2048 /tmp/fwprep-apponly install $APPONLY $RANGE -trace-report $GITHUB_WORKSPACE/artifacts/trace.json -firmware /tmp/fw -root /tmp/data/root -ikernel /tmp/ikernel -device iPhone14,7 2>&1 | tee $GITHUB_WORKSPACE/artifacts/fwprep.log
           grep -E '^fetched' $GITHUB_WORKSPACE/artifacts/fwprep.log | tail -1 | tee -a $GITHUB_WORKSPACE/artifacts/measure.txt || true
           ls -la /tmp/data/root/.system-volume /tmp/data/root/private/var/.data-volume
           rm -rf /tmp/fw idroid-src idroid-app-src
